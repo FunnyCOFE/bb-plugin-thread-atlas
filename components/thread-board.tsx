@@ -5,11 +5,8 @@ import {
   useState,
   type KeyboardEvent,
 } from "react";
-import {
-  experimental_usePluginId,
-  experimental_useSidebarThreads,
-  type PluginSidebarThread,
-} from "@get-bb/plugin-sdk/app";
+import { useThreadIndex } from "../hooks/use-thread-index";
+import { RetryThreadLookup } from "../hooks/use-card-thread";
 import { ThreadPicker } from "./thread-picker";
 import { CanvasSearch } from "./canvas-search";
 import { ThreadCard } from "./thread-card";
@@ -21,7 +18,7 @@ import { NameForm } from "./name-form";
 import { Button } from "./ui/button";
 import { Icon } from "./ui/icon";
 import { CanvasViewport, type CanvasHandle } from "./canvas-viewport";
-import { cardBounds, constrainSize } from "../lib/card-layout";
+import { cardBounds } from "../lib/card-layout";
 import {
   createFrame,
   fitBoard,
@@ -41,15 +38,16 @@ import {
   type Movement,
 } from "../lib/group-layout";
 import type { CardControls } from "../hooks/use-card-controls";
-import { initialView, type Point, type View } from "../lib/viewport";
+import {
+  initialView,
+  worldToScreen,
+  type Point,
+  type View,
+} from "../lib/viewport";
 import { useThreadFocus } from "../hooks/use-thread-focus";
 import { useBoardHistory } from "../hooks/use-board-history";
 import { isImeComposing } from "../lib/ime-keyboard";
-import {
-  layout as layoutSchema,
-  type Layout,
-  type Stroke,
-} from "../lib/layout";
+import type { Layout } from "../lib/layout";
 
 type Edit =
   | { kind: "task" }
@@ -77,54 +75,6 @@ function historyShortcut(event: KeyboardEvent) {
   if (key === "y" && event.ctrlKey && !event.shiftKey) return "redo";
 }
 
-// Flat legacy arrays describe threads only.
-function needsSnapshot({ cards, groups }: Board, strokes: Stroke[]) {
-  return (
-    strokes.length > 0 ||
-    groups.length > 0 ||
-    cards.some((card) => "kind" in card)
-  );
-}
-
-// Flat legacy arrays used a tolerant reader. Keep recovering individual
-// cards there, but validate a saved hierarchy as a whole.
-function readLegacy(key: string): Layout {
-  const empty = { cards: [], view: initialView };
-  try {
-    const data = JSON.parse(window.sessionStorage.getItem(key) ?? "[]");
-    if (!Array.isArray(data)) {
-      const saved = layoutSchema.safeParse(data);
-      return saved.success ? saved.data : empty;
-    }
-    const cards = new Map<string, Layout["cards"][number]>();
-    for (const item of data) {
-      if (
-        typeof item?.id === "string" &&
-        item.id &&
-        Number.isFinite(item.x) &&
-        Math.abs(item.x) <= Number.MAX_SAFE_INTEGER &&
-        Number.isFinite(item.y) &&
-        Math.abs(item.y) <= Number.MAX_SAFE_INTEGER
-      ) {
-        const { id, x, y, size } = item;
-        const card: Layout["cards"][number] = { id, x, y };
-        if (
-          Number.isFinite(size?.width) &&
-          size.width <= Number.MAX_SAFE_INTEGER &&
-          Number.isFinite(size?.height) &&
-          size.height <= Number.MAX_SAFE_INTEGER
-        ) {
-          card.size = constrainSize(size);
-        }
-        cards.set(id, card);
-      }
-    }
-    return { cards: [...cards.values()], view: initialView };
-  } catch {
-    return empty;
-  }
-}
-
 // Keep DOM order stable so raising a card never detaches a focused composer.
 function raise(cards: Card[], selected: Card) {
   return cards.map((card) =>
@@ -138,17 +88,17 @@ function raise(cards: Card[], selected: Card) {
 
 export function ThreadBoard({
   id,
-  layout,
+  legacyProjectId,
+  layout: initial,
   save,
+  saveView,
 }: {
   id: string;
+  legacyProjectId?: string;
   layout?: Layout;
   save?: (layout: Layout) => void;
+  saveView?: (view: View) => void;
 }) {
-  const pluginId = experimental_usePluginId();
-  const legacyProjectId = save ? undefined : id;
-  const key = legacyProjectId && `${pluginId}:cards:${legacyProjectId}`;
-  const [initial] = useState(() => (key ? readLegacy(key) : layout));
   const history = useBoardHistory(id, initial, persist);
   const { board } = history;
   const { cards, groups } = board;
@@ -178,40 +128,20 @@ export function ThreadBoard({
   const [pendingReveal, setPendingReveal] = useState<"note" | "card" | null>(
     null,
   );
-  const { focusedId, toggleFocus, canRaise } = useThreadFocus();
+  const { focusedId, toggleFocus, canRaise } = useThreadFocus(cards);
 
-  // Use the full live feed for both layouts. The active-only project filter
-  // leaves legacy cards unresolved with archived rows enabled in SDK 0.6.255.
-  // The sources map below limits the picker and cards to the linked project.
   const {
     status,
-    threads,
-    projects,
-    experimental_archived: archive,
-  } = experimental_useSidebarThreads({
-    experimental_lifecycles: ["active", "archived"],
-  });
-  const sources = new Map<string, string>();
-  const names = new Set<string>();
-  const duplicates = new Set<string>();
-  for (const project of projects) {
-    if (names.has(project.name)) duplicates.add(project.name);
-    names.add(project.name);
-  }
-  for (const { id, name } of projects) {
-    if (!legacyProjectId || legacyProjectId === id)
-      sources.set(id, duplicates.has(name) ? `${name} · ${id}` : name);
-  }
-  const hidden = new Set<string>();
-  const available = new Map<string, PluginSidebarThread>();
-  if (status === "ready") {
-    for (const thread of threads) {
-      if (thread.isHidden) hidden.add(thread.id);
-      if (sources.has(thread.projectId) && !thread.isHidden) {
-        available.set(thread.id, thread);
-      }
-    }
-  }
+    archive,
+    sources,
+    available,
+    hidden,
+    rows,
+    unavailable,
+    retries,
+    retryThreads,
+    reportVisibility,
+  } = useThreadIndex(legacyProjectId);
 
   function persist(next: Board, drawing = strokes) {
     const stack = [...next.cards]
@@ -223,18 +153,7 @@ export function ThreadBoard({
       ...(next.groups.length ? { groups: next.groups } : {}),
       ...(drawing.length ? { strokes: drawing } : {}),
     };
-    if (key) {
-      try {
-        window.sessionStorage.setItem(
-          key,
-          JSON.stringify(needsSnapshot(next, drawing) ? snapshot : stack),
-        );
-      } catch {
-        // Legacy layouts can still be edited with session storage disabled.
-      }
-    } else {
-      save?.(snapshot);
-    }
+    save?.(snapshot);
   }
 
   function update(next: Board) {
@@ -375,7 +294,20 @@ export function ThreadBoard({
         edit.kind === "wrap" ? selected : new Set(),
       );
       const bounds = frameBounds(next, viewport, zoom).get(id)!;
-      canvas.current.reveal({ ...bounds, size: bounds });
+      // Wrapping existing cards needn't move the camera when the new
+      // header is already within reach.
+      const header = worldToScreen(view.current, {
+        x: bounds.x + bounds.width / 2,
+        y: bounds.y + 20,
+      });
+      if (
+        edit.kind !== "wrap" ||
+        header.x < 0 ||
+        header.y < 0 ||
+        header.x >= viewport.width ||
+        header.y >= viewport.height
+      )
+        canvas.current.reveal({ ...bounds, size: bounds });
       update(next);
       setSelected(new Set());
     }
@@ -383,13 +315,14 @@ export function ThreadBoard({
   }
 
   function add(id: string, client?: Point) {
-    if (available.has(id)) place({ id }, client);
+    if (available.has(id) && !unavailable.has(id)) place({ id }, client);
   }
 
   function place(reference: { id: string; kind?: "task" }, client?: Point) {
     if (!canvas.current) return;
     const existing = cards.find((card) => card.id === reference.id);
-    const size = reference.kind === "task" ? { width: 320, height: 360 } : undefined;
+    const size =
+      reference.kind === "task" ? { width: 320, height: 360 } : undefined;
     const position = canvas.current.placement(client, size);
     const parentId = client && targetAt(frames, position);
     const card: Card = existing ?? {
@@ -449,7 +382,7 @@ export function ThreadBoard({
 
   return (
     <div
-      className="@container min-h-0 flex-1"
+      className="@container min-h-[18rem] flex-1"
       onPointerDownCapture={() => {
         layoutFocus.current = null;
       }}
@@ -491,10 +424,19 @@ export function ThreadBoard({
       }}
     >
       <div className="flex h-full flex-col @min-[600px]:flex-row">
+        {retries.map((row) => (
+          <RetryThreadLookup
+            key={row.id}
+            sources={sources}
+            summary={row}
+            reportVisibility={reportVisibility}
+          />
+        ))}
         <ThreadPicker
+          retryThreads={retryThreads}
           hidden={!!focusedId}
           notice={notice}
-          threads={[...available.values()]}
+          threads={rows}
           sources={sources}
           archive={archive}
           search={search}
@@ -522,7 +464,7 @@ export function ThreadBoard({
             if (found && found.view !== next) setFound(null);
             if (next.zoom !== view.current.zoom) setZoom(next.zoom);
             view.current = next;
-            if (save || needsSnapshot(board, strokes)) persist(board);
+            saveView?.(next);
           }}
           strokes={strokes}
           onStrokesChange={(next) => {
@@ -536,7 +478,9 @@ export function ThreadBoard({
               ...display(card.id, card),
               label: isNote(card)
                 ? card.text.slice(0, 60).trim() || "Note"
-                : available.get(card.id)?.displayTitle ?? card.id,
+                : unavailable.has(card.id)
+                  ? card.id
+                  : (available.get(card.id)?.displayTitle ?? card.id),
             })),
             ...Array.from(frames, ([id, frame]) => ({
               id,
@@ -572,6 +516,7 @@ export function ThreadBoard({
                 sources={sources}
                 available={available}
                 hidden={hidden}
+                reportVisibility={reportVisibility}
                 notice={notice}
                 choose={(id) => setFound({ id, view: canvas.current!.fit(id) })}
               />
@@ -760,6 +705,7 @@ export function ThreadBoard({
                 sources={sources}
                 summary={available.get(card.id)}
                 hidden={hidden.has(card.id)}
+                reportVisibility={reportVisibility}
                 notice={notice}
               />
             );

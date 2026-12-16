@@ -17,6 +17,7 @@ import {
   maxZoom,
   minZoom,
   revealCard,
+  sameView,
   screenToWorld,
   zoomAt,
   type Point,
@@ -96,7 +97,7 @@ export function CanvasViewport({
   } | null>(null);
   const previous = useRef(view);
   useLayoutEffect(() => {
-    if (previous.current === view) return;
+    if (sameView(previous.current, view)) return;
     previous.current = view;
     onViewChange(view);
   }, [view, onViewChange]);

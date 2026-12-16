@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
-import { useCardThread } from "../hooks/use-card-thread";
+import { useCardThread, type ReportVisibility } from "../hooks/use-card-thread";
 import { useCardTask } from "../hooks/use-card-task";
 import {
   isNote,
@@ -19,6 +19,7 @@ interface SearchProps {
   sources: ReadonlyMap<string, string>;
   available: ReadonlyMap<string, PluginSidebarThread>;
   hidden: ReadonlySet<string>;
+  reportVisibility: ReportVisibility;
   notice: string | null;
   choose: (id: string) => void;
 }
@@ -94,6 +95,7 @@ function ChatResult({
     props.available.get(card.id),
     props.hidden.has(card.id),
     props.notice,
+    props.reportVisibility,
   );
   if (loading)
     return (

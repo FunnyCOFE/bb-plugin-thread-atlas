@@ -17,7 +17,7 @@ const item = z.strictObject({
   x: coordinate,
   y: coordinate,
 });
-const threadCard = item.extend({
+export const threadCard = item.extend({
   size: z
     .strictObject({
       width: coordinate.min(300),
@@ -71,9 +71,30 @@ export const layout = z
 
 export type Layout = z.infer<typeof layout>;
 
+// Normalize field order for both creation replays and save recovery.
+// The view can change independently of the content revision.
+export function layoutContent(value: Layout) {
+  const { view, ...items } = layout.parse(value);
+  return JSON.stringify(items);
+}
+
 export const identity = z.strictObject({
   id: z.string().regex(/^group_[0-9a-f-]{36}$/),
 });
 export const info = identity.extend({ name });
 export const revision = z.int().nonnegative();
 export const group = info.extend({ version: z.literal(1), revision, layout });
+
+// Keep the scope outside the persisted record. It binds tab-local drafts to
+// the same BB caller even when the board was deleted on another device.
+export const openedGroup = z.strictObject({
+  scope: z.string().min(1),
+  record: group.nullable(),
+});
+
+export const maxGroupBytes = 256 * 1024;
+export function exceedsCapacity(record: z.infer<typeof group>) {
+  return (
+    new TextEncoder().encode(JSON.stringify(record)).length > maxGroupBytes
+  );
+}

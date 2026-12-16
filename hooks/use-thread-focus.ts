@@ -17,8 +17,10 @@ function hasOpenDialog(card: Element) {
   );
 }
 
-export function useThreadFocus() {
-  const [focusedId, setFocusedId] = useState<string | null>(null);
+export function useThreadFocus(cards: readonly { id: string }[]) {
+  const [target, setFocusedId] = useState<string | null>(null);
+  const focusedId =
+    target && cards.some(({ id }) => id === target) ? target : null;
   const origin = useRef<{
     button: HTMLButtonElement;
     previous: HTMLElement;
@@ -41,6 +43,13 @@ export function useThreadFocus() {
   }
 
   useLayoutEffect(() => {
+    // A pending note confirmation can remove the focused card. The board
+    // already focused its canvas, and undo must not re-enter focus mode.
+    if (target && !focusedId) {
+      origin.current = null;
+      setFocusedId(null);
+      return;
+    }
     if (!origin.current) return;
     const { button, previous } = origin.current;
     if (!focusedId) {
@@ -71,7 +80,7 @@ export function useThreadFocus() {
     }
     window.addEventListener("keydown", escape);
     return () => window.removeEventListener("keydown", escape);
-  }, [focusedId]);
+  }, [focusedId, target]);
 
   return { focusedId, toggleFocus, canRaise: () => !origin.current };
 }

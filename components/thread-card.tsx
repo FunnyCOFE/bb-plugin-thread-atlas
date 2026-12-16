@@ -5,7 +5,7 @@ import {
   type PluginSidebarThread,
 } from "@get-bb/plugin-sdk/app";
 import { Icon } from "./ui/icon";
-import { useCardThread } from "../hooks/use-card-thread";
+import { useCardThread, type ReportVisibility } from "../hooks/use-card-thread";
 import type { cardPresentation } from "../lib/card-layout";
 import { CardFrame, useCardPresentation, type CardProps } from "./card-frame";
 import { ThreadStatus, threadStatus } from "./thread-status";
@@ -14,6 +14,7 @@ interface ThreadProps extends CardProps {
   sources: ReadonlyMap<string, string>;
   summary?: PluginSidebarThread;
   hidden: boolean;
+  reportVisibility: ReportVisibility;
   notice: string | null;
   openChat: () => void;
 }
@@ -29,6 +30,7 @@ const VisibleCard = memo(function VisibleCard({
   sources,
   summary,
   hidden,
+  reportVisibility,
   notice,
   overview,
   summaryZoom,
@@ -43,6 +45,7 @@ const VisibleCard = memo(function VisibleCard({
     summary,
     hidden,
     notice,
+    reportVisibility,
   );
   const label = title ?? id;
   const subtitle = parent ? `${source} · ${parent}` : source;

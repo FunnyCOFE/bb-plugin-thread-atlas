@@ -1,13 +1,13 @@
 {
   "name": "bb-plugin-thread-atlas",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/FunnyCOFE/bb-plugin-thread-atlas.git"
   },
   "type": "module",
   "scripts": {
-    "test": "tsx --test tests/*.test.mjs",
+    "test": "tsx --test tests/*.test.mjs tests/audit/*.test.mjs tests/probes/*.mjs",
     "typecheck": "tsc --noEmit",
     "build": "bb plugin build"
   },

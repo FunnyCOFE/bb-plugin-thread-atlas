@@ -1,4 +1,10 @@
-import { useRef, useState, type DragEvent, type RefObject } from "react";
+import {
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent,
+  type RefObject,
+} from "react";
 import type {
   PluginSidebarThread,
   PluginSidebarThreadsState,
@@ -10,6 +16,7 @@ import { Input } from "./ui/input";
 import { ThreadStatus, threadStatus } from "./thread-status";
 
 interface PickerProps {
+  retryThreads?: () => void;
   hidden: boolean;
   threads: PluginSidebarThread[];
   sources: ReadonlyMap<string, string>;
@@ -25,6 +32,7 @@ interface PickerProps {
 const pageSize = 50;
 
 export function ThreadPicker({
+  retryThreads,
   hidden,
   threads,
   sources,
@@ -37,16 +45,25 @@ export function ThreadPicker({
   onDragEnd,
 }: PickerProps) {
   const [query, setQuery] = useState("");
+  const [expanded, setExpanded] = useState(false);
   const [limit, setLimit] = useState(pageSize);
   const results = useRef<HTMLDivElement>(null);
   const term = query.trim().toLowerCase();
-  const matches = threads
-    .filter(
-      ({ displayTitle, id }) =>
-        displayTitle.toLowerCase().includes(term) ||
-        id.toLowerCase().includes(term),
-    )
-    .sort((a, b) => b.updatedAt - a.updatedAt);
+  const sorted = useMemo(
+    () => [...threads].sort((a, b) => b.updatedAt - a.updatedAt),
+    [threads],
+  );
+  const matches = useMemo(
+    () =>
+      term
+        ? sorted.filter(
+            ({ displayTitle, id }) =>
+              displayTitle.toLowerCase().includes(term) ||
+              id.toLowerCase().includes(term),
+          )
+        : sorted,
+    [sorted, term],
+  );
   const groups = new Map<string, PluginSidebarThread[]>();
   for (const thread of matches.slice(0, limit)) {
     const rows = groups.get(thread.projectId) ?? [];
@@ -56,11 +73,11 @@ export function ThreadPicker({
   const canLoad = archive?.hasNextPage || archive?.isFetchNextPageError;
   const loading = archive?.status === "loading" || archive?.isFetchingNextPage;
 
-  return (
+  const picker = (
     <aside
       style={hidden ? { display: "none" } : undefined}
       aria-label="Thread picker"
-      className="flex h-2/5 flex-col border-b border-border @min-[600px]:h-full @min-[600px]:w-64 @min-[600px]:border-b-0 @min-[600px]:border-r"
+      className={`${expanded ? "flex" : "hidden"} h-2/5 min-h-0 flex-col overflow-y-auto border-b border-border @min-[600px]:flex @min-[600px]:h-full @min-[600px]:w-64 @min-[600px]:border-b-0 @min-[600px]:border-r`}
     >
       <div className="p-3 pb-2">
         <h2 className="mb-2 flex items-center justify-between text-sm font-medium">
@@ -92,7 +109,15 @@ export function ThreadPicker({
           }}
         />
       </div>
-      <div ref={results} className="min-h-0 overflow-auto px-2 pb-2">
+      {retryThreads && (
+        <Button size="sm" variant="ghost" onClick={retryThreads}>
+          Retry thread lookups
+        </Button>
+      )}
+      <div
+        ref={results}
+        className="min-h-24 overflow-auto px-2 pb-2 @min-[600px]:min-h-0"
+      >
         {[...groups].map(([projectId, rows]) => (
           <section key={projectId} aria-label={sources.get(projectId)}>
             <h3
@@ -207,5 +232,23 @@ export function ThreadPicker({
         )}
       </div>
     </aside>
+  );
+  return (
+    <>
+      {!hidden && (
+        <Button
+          size="sm"
+          variant="ghost"
+          className="shrink-0 @min-[600px]:hidden"
+          aria-expanded={expanded}
+          onClick={() => setExpanded(!expanded)}
+        >
+          <Icon name={expanded ? "ChevronUp" : "ChevronDown"} />
+          {expanded ? "Hide threads" : "Show threads"} · {selected.size} on
+          canvas
+        </Button>
+      )}
+      {picker}
+    </>
   );
 }

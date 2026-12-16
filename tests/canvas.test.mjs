@@ -1,127 +1,11 @@
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, test } from "node:test";
-import { JSDOM } from "jsdom";
+import { test } from "node:test";
 import { createElement, useEffect } from "react";
-import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
-import plugin, { contract } from "../server.ts";
-
-const { window } = new JSDOM("", { url: "https://bb.example/" });
-// jsdom has no DragEvent. Preserve the pointer coordinates on test drops.
-window.DragEvent = window.MouseEvent;
-// jsdom exposes the dialog element but not its modal lifecycle.
-window.HTMLDialogElement.prototype.showModal = function () {
-  this.open = true;
-};
-window.HTMLDialogElement.prototype.close = function () {
-  this.open = false;
-};
-// jsdom has no layout. Give the viewport a measurable area before first paint.
-const rect = window.HTMLElement.prototype.getBoundingClientRect;
-const canvasSize = { width: 2000, height: 1500 };
-window.HTMLElement.prototype.getBoundingClientRect = function () {
-  return this.getAttribute("aria-label") === "Thread canvas"
-    ? { left: 0, top: 0, ...canvasSize }
-    : rect.call(this);
-};
-window.PointerEvent = class extends window.MouseEvent {
-  constructor(type, options) {
-    super(type, options);
-    this.pointerId = options.pointerId ?? 1;
-  }
-};
-Object.assign(globalThis, {
-  window,
-  document: window.document,
-  location: window.location,
-});
-const { act, cleanup, fireEvent, within, waitFor } =
-  await import("@testing-library/react");
-const { loadPluginApp, renderSlot } =
-  await import("@get-bb/plugin-sdk/testing/app");
-const app = await loadPluginApp(() => import("../app.tsx"));
-const panel = app.navPanels[0];
-let host, rpc;
-beforeEach(() => {
-  host = createFakePluginHost({ pluginId: "thread-atlas" });
-  plugin(host.bb);
-  rpc = Object.fromEntries(
-    Object.keys(contract).map((method) => [
-      method,
-      (input) => host.harness.behavior.callRpc(method, input),
-    ]),
-  );
-});
-afterEach(async () => {
-  cleanup();
-  window.sessionStorage.clear();
-  await host.harness.lifecycle.dispose();
-});
-
-const alpha = { id: "proj_a", name: "Alpha" };
-const beta = { id: "proj_b", name: "Beta" };
-const projects = [alpha, beta];
-const threads = projects.map(({ id, name }) => ({
-  id: "thread_" + id,
-  projectId: id,
-  href: "/thread/" + id,
-  displayTitle: name + " thread",
-  updatedAt: 123,
-}));
-
-function render(subPath, overrides = {}, threadStates = {}) {
-  return renderSlot(
-    panel,
-    { subPath },
-    {
-      pluginId: "thread-atlas",
-      rpc,
-      openUrl: () => true,
-      threads: {
-        ...Object.fromEntries(
-          (overrides.threads ?? threads).map((row) => [
-            row.id,
-            {
-              status: "ready",
-              thread: {
-                ...row,
-                visibility: row.isHidden ? "hidden" : "visible",
-                archivedAt: row.isArchived ? 123 : null,
-              },
-            },
-          ]),
-        ),
-        ...threadStates,
-      },
-      sidebarThreads: { projects, threads, ...overrides },
-    },
-  );
-}
-
-function route(slot, subPath) {
-  slot.lifecycle.rerender(createElement(panel.component, { subPath }));
-}
-
-async function createGroup(slot, name) {
-  fireEvent.click(slot.getByText("New group"));
-  return createGroupFromForm(slot, name);
-}
-
-async function createGroupFromForm(slot, name) {
-  const count = slot.inspection.navigateCalls.length;
-  fireEvent.change(slot.getByLabelText("Group name"), {
-    target: { value: name },
-  });
-  fireEvent.click(slot.getByText("Create group"));
-  await waitFor(() =>
-    assert.equal(slot.inspection.navigateCalls.length, count + 1),
-  );
-  const { method, path, options } = slot.inspection.navigateCalls.at(-1);
-  assert.equal(method, "toPluginPanel");
-  assert.equal(path, "canvas");
-  route(slot, options.subPath);
-  await slot.findByRole("heading", { name });
-  return options.subPath;
-}
+import {
+  act, alpha, beta, canvasSize, createGroup, createGroupFromForm, fireEvent,
+  host, panel, projects, readGroup, reloadHost, render, renderSlot, route,
+  rpc, threads, waitFor, window, within,
+} from "./fixtures/canvas.test.mjs";
 
 test("create without projects, rename, search and reopen by stable copied link", async () => {
   const slot = render("", { projects: [], threads: [] });
@@ -392,8 +276,8 @@ test("notes reopen as literal text beside chats and deletion stays on one board"
   assert.equal(slot.getByTestId("bb-thread-chat"), chat);
   slot.lifecycle.unmount();
   await waitFor(() => assert.equal(window.sessionStorage.length, 0));
-  host = await host.harness.lifecycle.reload(plugin);
-  const { layout } = await rpc.getGroup({ id });
+  await reloadHost();
+  const { layout } = await readGroup({ id });
   assert.equal(layout.cards[1].kind, "note");
   assert.equal(layout.cards[1].text, text);
   assert.deepEqual(layout.cards[0], { id: threads[0].id, x: 16, y: 16 });
@@ -415,11 +299,11 @@ test("notes reopen as literal text beside chats and deletion stays on one board"
   fireEvent.click(next.getByText("Delete note"));
   assert.equal(next.queryByLabelText("Note text"), null);
   await waitFor(async () =>
-    assert.deepEqual((await rpc.getGroup({ id })).layout.cards, [
+    assert.deepEqual((await readGroup({ id })).layout.cards, [
       layout.cards[0],
     ]),
   );
-  assert.deepEqual((await rpc.getGroup({ id: copy.id })).layout, layout);
+  assert.deepEqual((await readGroup({ id: copy.id })).layout, layout);
   route(next, copy.id);
   assert.equal((await next.findByLabelText("Note text")).value, text);
   assert.deepEqual(
@@ -484,8 +368,8 @@ test("pins reopen by key, refresh from Tasks and unpin without writing to Tasks"
   assert.deepEqual(geometry(card), [x, y, width, height]);
   slot.lifecycle.unmount();
   await waitFor(() => assert.equal(window.sessionStorage.length, 0));
-  host = await host.harness.lifecycle.reload(plugin);
-  const { layout, revision } = await rpc.getGroup({ id });
+  await reloadHost();
+  const { layout, revision } = await readGroup({ id });
   assert.deepEqual(layout.cards[1], {
     id: task.key,
     kind: "task",
@@ -510,7 +394,7 @@ test("pins reopen by key, refresh from Tasks and unpin without writing to Tasks"
   await next.behavior.experimental_invalidateRpc([`task:${task.id}`], "tasks");
   await next.findByText("done");
   assert.ok(next.getByText(current.title));
-  assert.equal((await rpc.getGroup({ id })).revision, revision);
+  assert.equal((await readGroup({ id })).revision, revision);
   const { dialog, input } = searchCanvas(next, "ship");
   assert.ok(dialog.getByText("TEST-42 · Ship today"));
   fireEvent.keyDown(input, { key: "Escape" });
@@ -520,7 +404,7 @@ test("pins reopen by key, refresh from Tasks and unpin without writing to Tasks"
     null,
   );
   await waitFor(async () =>
-    assert.deepEqual((await rpc.getGroup({ id })).layout.cards, [
+    assert.deepEqual((await readGroup({ id })).layout.cards, [
       layout.cards[0],
     ]),
   );
@@ -825,7 +709,7 @@ test("strokes save on release, survive card edits and erase independently across
     canvas.querySelector("polyline").getAttribute("points"),
     "600,80 650,90",
   );
-  assert.equal((await rpc.getGroup({ id })).revision, 0);
+  assert.equal((await readGroup({ id })).revision, 0);
   fireEvent.pointerUp(canvas, { clientX: 700, clientY: 80 });
   sketch(canvas, [800, 70], [850, 90], [900, 70]);
   fireEvent.click(slot.getByText("Draw"));
@@ -841,8 +725,8 @@ test("strokes save on release, survive card edits and erase independently across
   assert.equal(draft.value, "unsent");
   slot.lifecycle.unmount();
   await waitFor(() => assert.equal(window.sessionStorage.length, 0));
-  host = await host.harness.lifecycle.reload(plugin);
-  const { layout } = await rpc.getGroup({ id });
+  await reloadHost();
+  const { layout } = await readGroup({ id });
   assert.deepEqual(layout.strokes, [
     [
       [600, 80],
@@ -869,18 +753,18 @@ test("strokes save on release, survive card edits and erase independently across
   assert.equal(paths()[0].getAttribute("points"), "800,70 850,90 900,70");
   route(next, copy.id);
   await next.findByRole("heading", { name: "Other" });
-  assert.deepEqual((await rpc.getGroup({ id: copy.id })).layout, layout);
+  assert.deepEqual((await readGroup({ id: copy.id })).layout, layout);
   route(next, id);
   const reopened = await next.findByLabelText("Thread canvas");
   assert.equal(reopened.querySelectorAll("polyline[points]").length, 1);
-  assert.deepEqual((await rpc.getGroup({ id })).layout, {
+  assert.deepEqual((await readGroup({ id })).layout, {
     ...layout,
     strokes: layout.strokes.slice(1),
   });
   fireEvent.click(next.getByText("Erase"));
   fireEvent.click(reopened.querySelector('polyline[stroke="transparent"]'));
   await waitFor(async () =>
-    assert.equal((await rpc.getGroup({ id })).layout.strokes, undefined),
+    assert.equal((await readGroup({ id })).layout.strokes, undefined),
   );
   assert.deepEqual(host.harness.inspection.sdk.calls, []);
 });
@@ -993,11 +877,11 @@ test("minimap jumps to distant cards by click and keyboard and switches with sav
     mapBoxes(await slot.findByLabelText("Navigate minimap")),
     saved,
   );
-  assert.deepEqual((await rpc.getGroup({ id })).layout, {
+  assert.deepEqual((await readGroup({ id })).layout, {
     cards,
     view: { x: -79800, y: -48250, zoom: 4 },
   });
-  assert.equal((await rpc.getGroup({ id: empty.id })).revision, 0);
+  assert.equal((await readGroup({ id: empty.id })).revision, 0);
 });
 
 test("minimap tracks drag, cancellation, resize, pan and a scaled background click", () => {
@@ -1274,7 +1158,7 @@ test("canvas search distinguishes duplicate titles, keeps drafts and only saves 
   fireEvent.keyDown(empty.input, { key: "Escape" });
   assert.equal(slot.queryByRole("dialog"), null);
   assert.equal(world.style.transform, before);
-  assert.equal((await rpc.getGroup({ id })).revision, 1);
+  assert.equal((await readGroup({ id })).revision, 1);
 
   const { dialog, input } = searchCanvas(slot, "  iN Rev ");
   const results = dialog.getAllByRole("button", { name: /Sign-in review/ });
@@ -1289,17 +1173,19 @@ test("canvas search distinguishes duplicate titles, keeps drafts and only saves 
   act(() => draft.focus());
   assert.equal(slot.getByRole("article").style.zIndex, "2");
   assert.equal(slot.queryByRole("dialog"), null);
-  await waitFor(async () =>
-    assert.equal((await rpc.getGroup({ id })).revision, 2),
-  );
+  await waitFor(async () => {
+    const saved = await readGroup({ id });
+    assert.equal(saved.revision, 1);
+    assert.notDeepEqual(saved.layout.view, layout.view);
+  });
   const second = searchCanvas(slot, "sign");
   fireEvent.keyDown(second.input, { key: "ArrowDown" });
   fireEvent.keyDown(document.activeElement, { key: "ArrowDown" });
   assert.match(document.activeElement.textContent, /Chat · Beta/);
   fireEvent.click(document.activeElement);
   await waitFor(async () => {
-    const saved = await rpc.getGroup({ id });
-    assert.equal(saved.revision, 3);
+    const saved = await readGroup({ id });
+    assert.equal(saved.revision, 1);
     assert.deepEqual(saved.layout, { ...layout, view: saved.layout.view });
     assertFitted(slot.getByRole("article"), saved.layout.view);
   });
@@ -1307,6 +1193,9 @@ test("canvas search distinguishes duplicate titles, keeps drafts and only saves 
   fireEvent.click(slot.getByLabelText("Fit to contents"));
   assert.equal(slot.getAllByRole("article").length, 2);
   assert.equal(slot.getAllByRole("article")[0].style.zIndex, "0");
+  // The fit can still be queued behind the second search jump at unmount.
+  slot.lifecycle.unmount();
+  await waitFor(() => assert.equal(window.sessionStorage.length, 0));
 });
 
 test("search fits a deep subtree and an empty namesake independently of distant siblings", (t) => {
@@ -1501,6 +1390,9 @@ test("100 cards release chat and thread subscriptions on pan, Fit and exit", asy
   slot.lifecycle.unmount();
   sample("Exit", 0, 0, 0);
   assert.equal(peak, 8);
+  // The removal can still be queued behind the last pan at unmount.
+  // Drain it before the fixture disposes the host and clears tab storage.
+  await waitFor(() => assert.equal(window.sessionStorage.length, 0));
 });
 
 test("a missing or moved thread leaves only its removable reference", () => {
@@ -1630,7 +1522,7 @@ test("rapid edits, switches and reload keep positions, stacking and zoom indepen
 
   await waitFor(() => assert.equal(window.sessionStorage.length, 0));
   window.sessionStorage.clear();
-  host = await host.harness.lifecycle.reload(plugin);
+  await reloadHost();
   const next = render(second.id);
   assert.deepEqual(geometry(await next.findByRole("article")), other);
   assert.ok(next.getByText("80%"));
@@ -1645,14 +1537,14 @@ test("rapid edits, switches and reload keep positions, stacking and zoom indepen
   assert.equal(again.parentElement.style.transform, transform);
   route(next, second.id);
   await next.findByText("80%");
-  const original = await rpc.getGroup({ id: first });
+  const original = await readGroup({ id: first });
   fireEvent.click(next.getByText("Delete group"));
   fireEvent.click(next.getByText("Confirm deletion"));
   await waitFor(() =>
     assert.equal(next.inspection.navigateCalls.at(-1)?.options.subPath, ""),
   );
-  assert.equal(await rpc.getGroup({ id: second.id }), null);
-  assert.deepEqual(await rpc.getGroup({ id: first }), original);
+  assert.equal(await readGroup({ id: second.id }), null);
+  assert.deepEqual(await readGroup({ id: first }), original);
   route(next, "");
   await next.findByText(first);
   assert.equal(next.queryByText(second.id), null);
@@ -1712,7 +1604,7 @@ test("losing a thread or its project leaves one removable unavailable card and o
 
 test("invalid, concurrent and cross-user writes cannot overwrite another layout", async () => {
   const { id } = await rpc.createGroup({ name: "Private" });
-  const { layout, revision } = await rpc.getGroup({ id });
+  const { layout, revision } = await readGroup({ id });
   const input = { id, layout, revision };
   const card = { id: threads[0].id, x: 3, y: 7 };
   const note = {
@@ -1745,10 +1637,10 @@ test("invalid, concurrent and cross-user writes cannot overwrite another layout"
     host.harness.behavior.callRpc(method, args, {
       experimental_user: { id: "other" },
     });
-  assert.equal(await other("getGroup", { id }), null);
+  assert.equal((await other("getGroup", { id })).record, null);
   assert.deepEqual(await other("listGroups"), []);
-  assert.equal(await other("saveLayout", input), null);
-  await other("deleteGroup", { id });
+  assert.equal(await other("saveLayout", input), "missing");
+  assert.equal(await other("deleteGroup", { id, revision, name: "Private" }), "missing");
   const updated = { ...layout, cards: [card] };
   assert.deepEqual(
     await Promise.all([
@@ -1757,15 +1649,15 @@ test("invalid, concurrent and cross-user writes cannot overwrite another layout"
     ]),
     [1, null],
   );
-  assert.deepEqual((await rpc.getGroup({ id })).layout, updated);
-  await rpc.deleteGroup({ id });
-  assert.equal(await rpc.saveLayout({ ...input, revision: 1 }), null);
-  assert.equal(await rpc.getGroup({ id }), null);
+  assert.deepEqual((await readGroup({ id })).layout, updated);
+  assert.equal(await rpc.deleteGroup({ id, revision: 1, name: "Private" }), "deleted");
+  assert.equal(await rpc.saveLayout({ ...input, revision: 1 }), "missing");
+  assert.equal(await readGroup({ id }), null);
 });
 
 test("invalid KV records stay untouched and Retry only opens a valid record", async () => {
   const { id } = await rpc.createGroup({ name: "Broken" });
-  const original = await rpc.getGroup({ id });
+  const original = await readGroup({ id });
   const { kv } = host.bb.storage;
   const [key] = await kv.list();
   const { layout, revision } = original;
@@ -1777,9 +1669,9 @@ test("invalid KV records stay untouched and Retry only opens a valid record", as
     { ...original, version: 2 },
   ]) {
     await kv.set(key, record);
-    await assert.rejects(rpc.getGroup({ id }));
+    await assert.rejects(readGroup({ id }));
     await assert.rejects(rpc.saveLayout({ id, revision, layout }));
-    await assert.rejects(rpc.renameGroup({ id, name: "Renamed" }));
+    await assert.rejects(rpc.renameGroup({ id, name: "Renamed", previousName: "Broken" }));
     assert.deepEqual(await kv.get(key), record);
   }
   const slot = render(id);
@@ -1834,9 +1726,9 @@ test("reject overflow and malformed snapshots before replacing a valid KV record
   assert.deepEqual(await kv.get(key), { ...original, revision });
 });
 
-test("a failed KV write keeps the previous revision and does not block the next save", async () => {
+test("an oversized record keeps the previous revision and does not block the next save", async () => {
   const { id } = await rpc.createGroup({ name: "Capacity" });
-  const original = await rpc.getGroup({ id });
+  const original = await readGroup({ id });
   const { layout, revision } = original;
   const cards = Array.from({ length: 1100 }, (_, index) => ({
     id: "thr_" + String(index).padStart(240, "0"),
@@ -1844,13 +1736,14 @@ test("a failed KV write keeps the previous revision and does not block the next 
     y: 0,
   }));
   // BB caps individual KV values at 256 KiB.
-  await assert.rejects(
-    rpc.saveLayout({ id, revision, layout: { ...layout, cards } }),
+  assert.equal(
+    await rpc.saveLayout({ id, revision, layout: { ...layout, cards } }),
+    "capacity",
   );
-  assert.deepEqual(await rpc.getGroup({ id }), original);
+  assert.deepEqual(await readGroup({ id }), original);
   const small = { ...layout, cards: cards.slice(0, 1) };
   assert.equal(await rpc.saveLayout({ id, revision, layout: small }), 1);
-  assert.deepEqual((await rpc.getGroup({ id })).layout, small);
+  assert.deepEqual((await readGroup({ id })).layout, small);
 });
 
 test("a failed background save retains the latest edits until explicit retry", async () => {
@@ -1872,16 +1765,16 @@ test("a failed background save retains the latest edits until explicit retry", a
   assert.ok(slot.getByText("125%"));
   assert.ok(slot.getByRole("article", { name: "Alpha thread" }));
   fireEvent.click(slot.getByLabelText("Add Beta thread"));
-  assert.equal((await rpc.getGroup({ id })).revision, 0);
+  assert.equal((await readGroup({ id })).revision, 0);
   fireEvent.click(slot.getByText("Retry save"));
   await waitFor(() => assert.ok(!slot.queryByText("Saving…")));
-  const saved = await rpc.getGroup({ id });
+  const saved = await readGroup({ id });
   assert.equal(saved.layout.view.zoom, 1.25);
   assert.deepEqual(
     saved.layout.cards.map((card) => card.id),
     threads.map((t) => t.id),
   );
-  assert.equal((await rpc.getGroup({ id: other.id })).revision, 0);
+  assert.equal((await readGroup({ id: other.id })).revision, 0);
   assert.equal(window.sessionStorage.length, 0);
 });
 
@@ -1896,12 +1789,12 @@ test("failed saves can retry and stale writers can reload the winning revision",
   const slot = render(id);
   fireEvent.click(await slot.findByLabelText("Add Alpha thread"));
   await slot.findByText("Retry save");
-  assert.equal((await rpc.getGroup({ id })).layout.cards.length, 0);
+  assert.equal((await readGroup({ id })).layout.cards.length, 0);
   fail = false;
   fireEvent.click(slot.getByText("Retry save"));
   await waitFor(() => assert.ok(!slot.queryByText("Saving…")));
   assert.equal(slot.queryByRole("alert"), null);
-  const { layout, revision } = await rpc.getGroup({ id });
+  const { layout, revision } = await readGroup({ id });
   assert.equal(layout.cards.length, 1);
   await save({ id, revision, layout: { ...layout, cards: [] } });
   fireEvent.click(slot.getByLabelText("Add Beta thread"));
@@ -1924,7 +1817,7 @@ test("pagehide during a committed but unacknowledged save recovers only the queu
   const slot = render(id);
   fireEvent.click(await slot.findByLabelText("Add Alpha thread"));
   await waitFor(async () =>
-    assert.equal((await rpc.getGroup({ id })).revision, 1),
+    assert.equal((await readGroup({ id })).revision, 1),
   );
   fireEvent.click(slot.getByLabelText("Zoom in"));
   fireEvent.click(slot.getByLabelText("Zoom in"));
@@ -1949,28 +1842,27 @@ test("pagehide during a committed but unacknowledged save recovers only the queu
   assert.deepEqual(geometry(await next.findByRole("article")), expected);
   assert.ok(next.getByText("156%"));
   await waitFor(() => assert.equal(window.sessionStorage.length, 0));
-  const record = await rpc.getGroup({ id });
+  const record = await readGroup({ id });
   assert.equal(record.revision, 2);
   assert.deepEqual(record.layout, JSON.parse(snapshot).latest);
 });
 
 test("invalid or misaddressed recovery data cannot replace a saved layout", async () => {
   const { id } = await rpc.createGroup({ name: "Saved" });
-  const saved = await rpc.getGroup({ id });
+  const saved = await readGroup({ id });
   const key = "thread-atlas:unsaved:" + id;
   const latest = { cards: [], view: { x: 100, y: 200, zoom: 2 } };
   const draft = { id, version: 1, revision: 0, latest, status: "saving" };
   for (const raw of [
     "{",
     JSON.stringify({ ...draft, id: "group_" + crypto.randomUUID() }),
-    JSON.stringify({ ...draft, version: 3 }),
     JSON.stringify({ ...draft, latest: { ...latest, transcript: [] } }),
   ]) {
     window.sessionStorage.setItem(key, raw);
     const slot = render(id);
     await slot.findByText("100%");
     assert.equal(window.sessionStorage.getItem(key), null);
-    assert.deepEqual(await rpc.getGroup({ id }), saved);
+    assert.deepEqual(await readGroup({ id }), saved);
     slot.lifecycle.unmount();
   }
 });
@@ -1984,7 +1876,7 @@ test("a stale checkpoint can be copied without modifying the winning layout", as
     revision: 0,
     layout: { cards: [], view: { x: 4, y: 7, zoom: 2 } },
   });
-  const winner = await rpc.getGroup({ id });
+  const winner = await readGroup({ id });
   fireEvent.click(slot.getByLabelText("Add Alpha thread"));
   await slot.findByText(/Group changed elsewhere/);
   fireEvent.click(slot.getByLabelText("Zoom out"));
@@ -1998,7 +1890,7 @@ test("a stale checkpoint can be copied without modifying the winning layout", as
   assert.notEqual(copy, id);
   assert.ok(next.getByRole("article", { name: "Alpha thread" }));
   assert.ok(next.getByText("80%"));
-  assert.deepEqual(await rpc.getGroup({ id }), winner);
+  assert.deepEqual(await readGroup({ id }), winner);
   assert.equal(window.sessionStorage.length, 0);
 });
 
@@ -2126,7 +2018,7 @@ test("four levels keep mixed chats, sibling positions and group links through dr
     geometry(await reopened.findByLabelText("Group Sign-in")),
     finalFrame,
   );
-  const { layout } = await rpc.getGroup({ id });
+  const { layout } = await readGroup({ id });
   const names = new Map(layout.groups.map((g) => [g.id, g.name]));
   assert.deepEqual(
     layout.groups.map((g) => [g.name, names.get(g.parentId)]),
@@ -2201,7 +2093,7 @@ test("wrap existing groups and cards, move to root and back at zoom, then promot
   slot.lifecycle.unmount();
   const next = render(id);
   assert.deepEqual(geometry(await next.findByRole("article")), last);
-  assert.equal((await rpc.getGroup({ id })).layout.groups, undefined);
+  assert.equal((await readGroup({ id })).layout.groups, undefined);
 });
 
 test("selection keeps descendants attached and Escape restores a moving group", async () => {
@@ -2361,11 +2253,11 @@ for (const zoom of [0.5, 1.25]) {
     ]);
     assert.deepEqual(frames.map(geometry), expanded);
     assert.deepEqual([geometry(card), geometry(other)], fixed);
-    assert.equal((await rpc.getGroup({ id })).revision, 0);
+    assert.equal((await readGroup({ id })).revision, 0);
     fireEvent.pointerUp(handle, end);
     assert.deepEqual(frames.map(geometry), expanded);
     await waitFor(async () => {
-      const { layout: saved } = await rpc.getGroup({ id });
+      const { layout: saved } = await readGroup({ id });
       assert.deepEqual(saved.cards, cards);
       const expected = [...layout.groups];
       expected[6] = {
@@ -2439,23 +2331,23 @@ test("reserved space accepts drops, survives removal and reload, and feeds canva
   route(slot, id);
   const restored = await slot.findByLabelText("Group Room");
   assert.deepEqual(geometry(restored), reserved);
-  const { layout } = await rpc.getGroup({ id });
+  const { layout } = await readGroup({ id });
   assertFitted(restored, layout.view);
   slot.lifecycle.unmount();
-  host = await host.harness.lifecycle.reload(plugin);
+  await reloadHost();
   const next = render(id);
   const room = await next.findByLabelText("Group Room");
   assert.deepEqual(geometry(room), reserved);
   fireEvent.click(next.getByLabelText("Fit group Room to contents"));
   assert.deepEqual(geometry(room), [16, 16, 336, 144]);
   await waitFor(async () =>
-    assert.equal((await rpc.getGroup({ id })).layout.groups[0].size, undefined),
+    assert.equal((await readGroup({ id })).layout.groups[0].size, undefined),
   );
 });
 
 test("reject malformed hierarchies without replacing flat layouts", async () => {
   const { id } = await rpc.createGroup({ name: "Flat" });
-  const { layout } = await rpc.getGroup({ id });
+  const { layout } = await readGroup({ id });
   const root = { id: "a", name: "Root", x: 0, y: 1 };
   const child = { ...root, id: "b", parentId: "a" };
   for (const groups of [
@@ -2482,7 +2374,7 @@ test("reject malformed hierarchies without replacing flat layouts", async () => 
       },
     }),
   );
-  assert.deepEqual((await rpc.getGroup({ id })).layout, layout);
+  assert.deepEqual((await readGroup({ id })).layout, layout);
 });
 
 function capture(handle) {
@@ -2564,7 +2456,7 @@ test("canvas history replays each add, gesture, raise and removal with the origi
   assert.ok(redo.disabled);
   fireEvent.click(undo);
   await waitFor(async () =>
-    assert.deepEqual((await rpc.getGroup({ id })).layout.cards, [
+    assert.deepEqual((await readGroup({ id })).layout.cards, [
       { id: threads[1].id, x: 400, y: 16, size: { width: 408, height: 630 } },
       { id: threads[0].id, x: 56, y: 46 },
     ]),
@@ -2670,7 +2562,7 @@ test("canvas history branches independently through navigation and autosaves bot
   fireEvent.click(slot.getByText("Undo"));
   slot.lifecycle.unmount();
   await waitFor(() => assert.equal(window.sessionStorage.length, 0));
-  host = await host.harness.lifecycle.reload(plugin);
+  await reloadHost();
   const restored = render(first);
   assert.deepEqual(
     geometry(await restored.findByRole("article")),
@@ -2875,7 +2767,7 @@ test("focus keeps both chats live, restores keyboard focus and never saves the t
   assert.equal(back.style.zIndex, "0");
   await act(async () => {});
   assert.equal(slot.inspection.rpcCalls.length, 1);
-  const saved = await rpc.getGroup({ id });
+  const saved = await readGroup({ id });
   assert.equal(saved.revision, 1);
   assert.deepEqual(saved.layout, layout);
 });

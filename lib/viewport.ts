@@ -18,6 +18,10 @@ export const minZoom = 0.1;
 export const maxZoom = 4;
 export const gap = 16;
 
+export function sameView(a: View, b: View) {
+  return a.x === b.x && a.y === b.y && a.zoom === b.zoom;
+}
+
 export function worldToScreen(view: View, point: Point): Point {
   return {
     x: point.x * view.zoom + view.x,
@@ -78,9 +82,7 @@ export function revealCard(view: View, size: Size, card: Point & Size): View {
     const last = Math.max(gap, limit - gap - extent * view.zoom);
     return Math.max(gap, Math.min(start, last)) - start;
   }
-  return {
-    x: view.x + shift(x, card.width, size.width),
-    y: view.y + shift(y, card.height, size.height),
-    zoom: view.zoom,
-  };
+  const dx = shift(x, card.width, size.width);
+  const dy = shift(y, card.height, size.height);
+  return dx || dy ? { x: view.x + dx, y: view.y + dy, zoom: view.zoom } : view;
 }
